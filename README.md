@@ -12,7 +12,7 @@ Repositori **strukturabjad** berisi skrip Python untuk mengotomatisasi pengolaha
 - **`backend1.py`**: Modul pemrosesan inti tahap pertama untuk perhitungan struktur abjad.
 - **`backend2.py`**: Modul pemrosesan inti lanjutan/tahap kedua beserta dukungan data mentah dan hasil olahan.
 - **`outputproc.py`**: Mengolah hasil perhitungan dan mengatur jalur/format ekspor keluaran (termasuk berkas Excel).
-- **`rekon_excel.py`**: Melakukan rekonsiliasi atau pencocokan data pada berkas/tabel Excel.
+- **`rekon_excel.py`**: Melakukan ekspansi sesuai bobot huruf dalam sebuah ayat, output file bernama `_expanded`
 - **`rawdata_ah_alljuz.py`**: Skrip penyiapan/pengolahan data mentah *all juz* (dengan kolom keluaran seperti `ah_juz_id`).
 - **`rawdata_ah_hrfain_alljuz.py`**: Skrip penyiapan/pengolahan data mentah *all juz* untuk varian/fokus *hrfain*.
 
