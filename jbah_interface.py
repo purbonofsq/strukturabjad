@@ -25,6 +25,7 @@ import contextlib
 import os
 import queue
 import re
+import sys
 import threading
 import traceback
 import tkinter as tk
@@ -32,11 +33,72 @@ from tkinter import ttk, messagebox
 
 import pandas as pd
 
-from jbah_pipeline import (
-    DEFAULT_CONCEPT, DEFAULT_SIGNATURE, DEFAULT_TEMPLATE,
-    ParamJBAH, isi_template, jalankan_proses, normalisasi_template,
-    parse_juz_input, sanitize_filename,
-)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:          # agar impor tetap benar saat dijalankan dari debugger/IDE
+    sys.path.insert(0, BASE_DIR)
+
+# Berkas yang harus berada di folder yang sama dengan jbah_interface.py
+BERKAS_WAJIB = ("jbah_pipeline.py", "outputproc.py", "backend1.py", "rekon_excel.py")
+
+# Teks yang HARUS ada di dalam tiap berkas (untuk mendeteksi berkas tertukar / versi lama)
+# (Ditulis terpecah agar teks tanda tidak ikut cocok dengan berkas ini sendiri.)
+TANDA_ISI = {
+    "jbah_pipeline.py": "def " "jalankan_proses",
+    "outputproc.py": "def " "tulis_excel_berformat",
+    "backend1.py": "class " "PengolahDataJBAH",
+    "rekon_excel.py": "def " "expand_data",
+}
+
+
+def periksa_isi_berkas():
+    """Kembalikan daftar berkas yang ada tetapi isinya tidak sesuai (tertukar/versi lama)."""
+    salah = []
+    for nama, tanda in TANDA_ISI.items():
+        path = os.path.join(BASE_DIR, nama)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                isi = f.read()
+        except OSError:
+            continue
+        if tanda not in isi:
+            salah.append(nama)
+    return salah
+
+
+def _laporkan_impor_gagal(err):
+    """Tampilkan dialog jelas (bukan hanya traceback di terminal) lalu keluar."""
+    hilang = [f for f in BERKAS_WAJIB if not os.path.exists(os.path.join(BASE_DIR, f))]
+    salah = periksa_isi_berkas()
+    pesan = (f"Gagal memuat berkas pendukung:\n{type(err).__name__}: {err}\n\n"
+             f"Folder program:\n{BASE_DIR}\n\n"
+             + (f"Berkas yang TIDAK ditemukan:\n  - " + "\n  - ".join(hilang) + "\n\n" if hilang else "")
+             + (f"Berkas yang ISINYA TIDAK SESUAI (tertukar / versi lama):\n  - "
+                + "\n  - ".join(salah) + "\n"
+                  "Buka berkas tersebut dan pastikan isinya adalah berkas yang benar "
+                  "(bukan salinan dari berkas lain).\n\n" if salah else "")
+             + "Jika berkas ada tetapi pesan di atas menyebut 'cannot import name', berarti "
+               "versinya lama: ganti dengan versi terbaru dari ke-4 berkas "
+               "(jbah_interface, jbah_pipeline, outputproc, userinput).")
+    print(pesan, file=sys.stderr)
+    try:
+        r = tk.Tk(); r.withdraw()
+        messagebox.showerror("Interface JBAH - berkas tidak lengkap", pesan)
+        r.destroy()
+    except Exception:
+        pass
+    raise SystemExit(1)
+
+
+try:
+    from jbah_pipeline import (
+        DEFAULT_CONCEPT, DEFAULT_SIGNATURE, DEFAULT_TEMPLATE,
+        ParamJBAH, isi_template, jalankan_proses, normalisasi_template,
+        parse_juz_input, periksa_sumber, sanitize_filename,
+    )
+except ImportError as _err:
+    _laporkan_impor_gagal(_err)
 
 # -----------------------------------------------------------------------------
 # KONFIGURASI
@@ -119,6 +181,7 @@ def jalankan_tabel_p3(file_sumber, metode, file_output):
             f"Kolom yang ada: {list(app.raw_data.columns)}"
         )
 
+    periksa_sumber(app.raw_data)
     hasil, dilewati = [], []
     for juz in range(1, 31):
         print(f"\n[INFO] Memproses Juz {juz}...")
@@ -282,8 +345,10 @@ class PanelProgram(ttk.Frame):
         files = daftar_datasource()
         self.cmb["values"] = files
         pilihan = None
+        def norm(teks):             # toleran terhadap '_' vs spasi dan huruf besar/kecil
+            return teks.lower().replace("_", " ").strip()
         for f in files:
-            if os.path.splitext(f)[0].lower() == self.default_sumber.lower():
+            if norm(os.path.splitext(f)[0]) == norm(self.default_sumber):
                 pilihan = f
                 break
         if self.var_sumber.get() in files:
@@ -617,7 +682,35 @@ class JBAHInterface(tk.Tk):
 
         self.cmb_program.current(0)
         self.tampilkan_panel()
+        self.tulis_log(self._laporan_awal())
         self.after(100, self.poll_antrean)
+        self.after(200, self._ke_depan)
+
+    def _ke_depan(self):
+        """Pastikan jendela tidak tersembunyi di belakang VS Code / jendela lain."""
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(500, lambda: self.attributes("-topmost", False))
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def _laporan_awal(self):
+        hilang = [f for f in BERKAS_WAJIB if not os.path.exists(os.path.join(BASE_DIR, f))]
+        n_src = len(daftar_datasource())
+        baris = [f"[INFO] Interface siap. Python {sys.version.split()[0]}",
+                 f"[INFO] Folder program: {BASE_DIR}",
+                 f"[INFO] File sumber di 'datasource': {n_src}"]
+        if hilang:
+            baris.append(f"[WARN] Berkas belum ada: {', '.join(hilang)}")
+        salah = periksa_isi_berkas()
+        if salah:
+            baris.append(f"[WARN] Isi berkas tidak sesuai versi terbaru: {', '.join(salah)}")
+        if n_src == 0:
+            baris.append(f"[WARN] Folder datasource kosong/tidak ada: {DATASOURCE_DIR}")
+        return "\n".join(baris) + "\n"
 
     # ---- tampilan ----
     def panel_aktif(self):

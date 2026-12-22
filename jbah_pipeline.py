@@ -149,6 +149,24 @@ def jumlah_ayat_minimum(n):
     return 111 if n % 2 == 1 else 112
 
 
+def periksa_sumber(df, log=print):
+    """Beri tahu (tanpa mengubah data) hal-hal yang bergantung pada jenis sumber.
+
+    - Baris tanpa aq_juz_id tidak masuk Juz mana pun (filter_data memakai ==).
+    - Baris berulang (surat.ayat sama) WAJAR pada sumber hasil ekspansi 'Bobot';
+      tetap diproses apa adanya, sehingga ayat yang sama bisa muncul lebih dari
+      sekali di tabel P3 / Final.
+    """
+    kosong = int(df[KOLOM_FILTER].isna().sum())
+    if kosong:
+        log(f"[WARN] {kosong} baris tidak punya {KOLOM_FILTER}: tidak ikut diproses di Juz mana pun.")
+    kunci = df["aq_surat_id"].astype(str) + "." + df["surat_ayat_no"].astype(str)
+    ulang = int(kunci.duplicated().sum())
+    if ulang:
+        log(f"[INFO] Sumber memuat {ulang} baris berulang (surat.ayat sama), mis. hasil ekspansi Bobot. "
+            f"Dianggap disengaja; diproses apa adanya.")
+
+
 # =============================================================================
 # PARAMETER & PROSES
 # =============================================================================
@@ -225,6 +243,7 @@ def jalankan_proses(p, log: Callable = print):
         raise RuntimeError(f"File sumber tidak punya kolom wajib: {sorted(kurang)}. "
                            f"Kolom yang ada: {list(app.raw_data.columns)}")
 
+    periksa_sumber(app.raw_data, log)
     os.makedirs(p.folder_output, exist_ok=True)
     ext_final = ".html" if p.format_output == "html" else ".xlsx"
     template, catatan = normalisasi_template(p.template_file, ext_final)
