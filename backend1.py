@@ -5,6 +5,9 @@ from typing import Any, List, Optional
 
 from outputproc import export_and_format_output
 
+# Nilai pengisi untuk posisi ayat yang tidak tersedia (Juz yang ayatnya kurang dari 111/112)
+NA_LABEL = "NA"
+
 class PengolahDataJBAH:
     def __init__(self, file_path, concept_label="Konsep Ayat Murni (metode jumlah ayat dalam juz)", signature_text="Ainurrahman Cluster MDC"):
         """Inisialisasi class dan memuat data mentah Excel."""
@@ -95,6 +98,20 @@ class PengolahDataJBAH:
         
         print(f"\n[INFO] Set Metode: {metode} | Ayat Awal Baru: {self.ayat_awal} | Ayat Akhir Baru: {self.ayat_akhir}")
 
+    def _ambil_blok(self, indeks_awal, indeks_akhir):
+        """Ambil 'surat_ayat' pada indeks_awal..indeks_akhir (inklusif) dari data yang sudah digeser.
+
+        Indeks yang berada di luar data (kurang dari 0 atau >= jumlah ayat) diisi 'NA'
+        PER POSISI, sehingga panjang blok selalu sesuai lebar baku dan ayat yang ada
+        tetap berada di posisinya yang benar. Bila semua indeks berada di dalam data,
+        hasilnya identik dengan pemotongan .loc[awal:akhir] sebelumnya.
+        """
+        n = len(self.staging_data_met)
+        return [
+            self.staging_data_met.loc[i, 'surat_ayat'] if 0 <= i < n else NA_LABEL
+            for i in range(indeks_awal, indeks_akhir + 1)
+        ]
+
     def proses_1_dan_2(self):
         """Tahap II.2.1 & II.2.2: Chunking Baku & Symmetrical Reordering"""
         N = self.total_ayat
@@ -123,8 +140,8 @@ class PengolahDataJBAH:
         ]
 
         for left_lbl, right_lbl, width in met1_widths:
-            left_chunk = self.staging_data_met.loc[left_idx - width + 1 : left_idx, 'surat_ayat'].tolist()
-            right_chunk = self.staging_data_met.loc[right_idx : right_idx + width - 1, 'surat_ayat'].tolist()
+            left_chunk = self._ambil_blok(left_idx - width + 1, left_idx)
+            right_chunk = self._ambil_blok(right_idx, right_idx + width - 1)
             
             self.p1_dict[left_lbl] = left_chunk
             self.p1_dict[right_lbl] = right_chunk
