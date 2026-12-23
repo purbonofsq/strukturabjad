@@ -10,7 +10,7 @@ import sys
 
 from jbah_pipeline import (  # noqa: F401  (diekspor ulang untuk kompatibilitas)
     DEFAULT_CONCEPT, DEFAULT_SIGNATURE, DEFAULT_TEMPLATE,
-    ParamJBAH, jalankan_proses, normalisasi_template,
+    ParamJBAH, TidakAdaYangDiproses, jalankan_proses, normalisasi_template,
     parse_juz_input, sanitize_filename,
 )
 from outputproc import terapkan_style_final as apply_final_style      # noqa: F401
@@ -121,6 +121,9 @@ def main():
     )
     try:
         jalankan_proses(param)
+    except TidakAdaYangDiproses as e:
+        print(f"[WARNING] {e}")
+        sys.exit(1)
     except (ValueError, RuntimeError) as e:
         print(f"[ERROR] {e}")
         sys.exit(1)
