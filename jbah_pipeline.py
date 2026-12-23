@@ -142,9 +142,20 @@ def normalisasi_template(raw, ext_final=".xlsx"):
 
 
 def jumlah_ayat_minimum(n):
-    """Minimum ayat agar semua blok Proses 1 terisi penuh (hanya validasi).
+    """Minimum ayat agar tabel Proses_2, Proses_3 dan Final terbentuk penuh (hanya validasi).
+
+    Blok A..D3 (kiri-kanan) + blok F membutuhkan 99 ayat bila jumlah ayat ganjil
+    dan 100 ayat bila genap. Juz di bawah batas ini dilewati.
+    """
+    return 99 if n % 2 == 1 else 100
+
+
+def jumlah_ayat_penuh(n):
+    """Jumlah ayat agar SEMUA blok Proses_1 (termasuk E, e, G, g) terisi ayat asli.
 
     Total lebar sayap 55 per sisi: ganjil -> 1 + 110 = 111, genap -> 2 + 110 = 112.
+    Di bawah angka ini (tetapi >= jumlah_ayat_minimum) posisi yang tidak tersedia
+    pada blok E, e, G, g diisi 'NA' oleh backend1.
     """
     return 111 if n % 2 == 1 else 112
 
@@ -167,6 +178,82 @@ def periksa_sumber(df, log=print):
             f"Dianggap disengaja; diproses apa adanya.")
 
 
+class TidakAdaYangDiproses(RuntimeError):
+    """Tidak ada Juz yang memenuhi syarat jumlah ayat (bukan kerusakan program).
+
+    Antarmuka menampilkannya sebagai peringatan biasa, tanpa traceback.
+    """
+
+
+def hitung_ayat_per_juz_df(df):
+    """DataFrame sumber -> {nomor_juz: jumlah_baris}. Baris tanpa aq_juz_id diabaikan."""
+    seri = df[KOLOM_FILTER].dropna().astype(int).value_counts()
+    return {int(j): int(n) for j, n in seri.items()}
+
+
+def hitung_ayat_per_juz(path):
+    """Baca file sumber (hanya kolom aq_juz_id) -> {nomor_juz: jumlah_baris}."""
+    import pandas as pd
+    return hitung_ayat_per_juz_df(pd.read_excel(path, usecols=[KOLOM_FILTER]))
+
+
+def status_juz(n):
+    """'lengkap' (>= 111/112), 'na' (99/100 .. 110/111, blok E/e/G/g berisi NA), 'dilewati' (< 99/100)."""
+    if n < jumlah_ayat_minimum(n):
+        return "dilewati"
+    return "lengkap" if n >= jumlah_ayat_penuh(n) else "na"
+
+
+def ringkas_rentang(angka):
+    """[1,2,3,5,7,8] -> '1-3, 5, 7-8'."""
+    angka = sorted(set(angka))
+    if not angka:
+        return "-"
+    bagian, awal, akhir = [], angka[0], angka[0]
+    for a in angka[1:]:
+        if a == akhir + 1:
+            akhir = a
+            continue
+        bagian.append(f"{awal}-{akhir}" if akhir > awal else str(awal))
+        awal = akhir = a
+    bagian.append(f"{awal}-{akhir}" if akhir > awal else str(awal))
+    return ", ".join(bagian)
+
+
+def ringkasan_juz(hitung, daftar_juz=range(1, 31)):
+    """Kelompokkan Juz menurut status. Return dict {'lengkap': [...], 'na': [...], 'dilewati': [...]}."""
+    hasil = {"lengkap": [], "na": [], "dilewati": []}
+    for j in daftar_juz:
+        hasil[status_juz(hitung.get(j, 0))].append(j)
+    return hasil
+
+
+def teks_ringkasan_juz(hitung):
+    """Satu paragraf pendek untuk ditampilkan di antarmuka."""
+    r = ringkasan_juz(hitung)
+    return (f"Lengkap: {ringkas_rentang(r['lengkap'])}  |  Memuat 'NA' di Proses_1: "
+            f"{ringkas_rentang(r['na'])}  |  Dilewati (ayat < 99/100): {ringkas_rentang(r['dilewati'])}")
+
+
+def pesan_tidak_ada(daftar_juz, hitung):
+    """Pesan jelas saat tidak ada satu pun Juz yang diminta memenuhi syarat."""
+    baris = ["Tidak ada Juz yang memenuhi syarat jumlah ayat, jadi tidak ada file yang dibuat."]
+    daftar_juz = list(daftar_juz)
+    for j in daftar_juz[:8]:
+        n = hitung.get(j, 0)
+        if n == 0:
+            baris.append(f"  - Juz {j}: tidak ada data di sumber.")
+        else:
+            baris.append(f"  - Juz {j}: {n} ayat (minimum {jumlah_ayat_minimum(n)}).")
+    if len(daftar_juz) > 8:
+        baris.append(f"  - ... dan {len(daftar_juz) - 8} Juz lain (semuanya di bawah minimum).")
+    r = ringkasan_juz(hitung)
+    layak = sorted(r["lengkap"] + r["na"])
+    baris.append(f"Juz yang memenuhi syarat pada sumber ini: {ringkas_rentang(layak)}." if layak
+                 else "Tidak ada satu pun Juz pada sumber ini yang memenuhi syarat (minimum 99 ayat ganjil / 100 ayat genap).")
+    return "\n".join(baris)
+
+
 # =============================================================================
 # PARAMETER & PROSES
 # =============================================================================
@@ -182,7 +269,7 @@ class ParamJBAH:
     concept_label: str = DEFAULT_CONCEPT
     signature_text: str = DEFAULT_SIGNATURE
     daftar_metode: Tuple[str, ...] = DAFTAR_METODE
-    cek_min_ayat: bool = True                # lewati Juz yang ayatnya tak cukup
+    cek_min_ayat: bool = True                # lewati Juz yang ayatnya < 99 (ganjil) / 100 (genap)
     simpan_rawprocess: bool = True           # panggil dataextraction jika ada
 
 
@@ -244,6 +331,9 @@ def jalankan_proses(p, log: Callable = print):
                            f"Kolom yang ada: {list(app.raw_data.columns)}")
 
     periksa_sumber(app.raw_data, log)
+    hitung = hitung_ayat_per_juz_df(app.raw_data)
+    if p.cek_min_ayat and not any(status_juz(hitung.get(j, 0)) != "dilewati" for j in p.daftar_juz):
+        raise TidakAdaYangDiproses(pesan_tidak_ada(p.daftar_juz, hitung))   # sebelum folder dibuat
     os.makedirs(p.folder_output, exist_ok=True)
     ext_final = ".html" if p.format_output == "html" else ".xlsx"
     template, catatan = normalisasi_template(p.template_file, ext_final)
@@ -254,17 +344,26 @@ def jalankan_proses(p, log: Callable = print):
 
     file_dibuat = []
     sheets_gabungan = []            # untuk mode single_file
+    juz_diproses, juz_dilewati = [], []
 
     for juz in p.daftar_juz:
         log(f"\n=== Memproses Juz {juz} ===")
         staging = app.filter_data(KOLOM_FILTER, juz)
         if staging is None:
             log(f"[WARNING] Melewatkan Juz {juz} karena tidak ada data.")
+            juz_dilewati.append(juz)
             continue
-        if p.cek_min_ayat and app.total_ayat < jumlah_ayat_minimum(app.total_ayat):
-            log(f"[WARNING] Melewatkan Juz {juz}: {app.total_ayat} ayat < minimum "
-                f"{jumlah_ayat_minimum(app.total_ayat)} untuk mengisi seluruh blok.")
+        n_ayat = app.total_ayat
+        if p.cek_min_ayat and n_ayat < jumlah_ayat_minimum(n_ayat):
+            log(f"[WARNING] Melewatkan Juz {juz}: {n_ayat} ayat < minimum "
+                f"{jumlah_ayat_minimum(n_ayat)} (syarat tabel Proses_2, Proses_3 dan Final).")
+            juz_dilewati.append(juz)
             continue
+        if n_ayat < jumlah_ayat_penuh(n_ayat):
+            log(f"[INFO] Juz {juz}: {n_ayat} ayat < {jumlah_ayat_penuh(n_ayat)}. Blok E, e, G, g "
+                f"(Proses_1 & Init) memuat 'NA' pada posisi ayat yang tidak tersedia; "
+                f"Proses_2, Proses_3 dan Final tetap lengkap.")
+        juz_diproses.append(juz)
         if simpan_raw is not None:
             simpan_raw(staging, juz)
 
@@ -299,5 +398,9 @@ def jalankan_proses(p, log: Callable = print):
             tulis_excel_berformat(path, sheets_gabungan, p.signature_text)
             file_dibuat.append(path)
 
-    log("\n[OK] SELURUH PROSES SELESAI")
+    log(f"\n[RINGKAS] Diproses: {ringkas_rentang(juz_diproses)} | "
+        f"Dilewati: {ringkas_rentang(juz_dilewati)} | File dibuat: {len(file_dibuat)}")
+    if not file_dibuat:
+        raise TidakAdaYangDiproses("Tidak ada file yang dihasilkan (lihat Log di atas).")
+    log("[OK] SELURUH PROSES SELESAI")
     return file_dibuat
