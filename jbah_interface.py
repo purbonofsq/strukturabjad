@@ -45,7 +45,7 @@ BERKAS_WAJIB = ("jbah_pipeline.py", "outputproc.py", "backend1.py", "rekon_excel
 TANDA_ISI = {
     "jbah_pipeline.py": "def " "jalankan_proses",
     "outputproc.py": "def " "tulis_excel_berformat",
-    "backend1.py": "class " "PengolahDataJBAH",
+    "backend1.py": "def " "_ambil_blok",
     "rekon_excel.py": "def " "expand_data",
 }
 
@@ -95,6 +95,8 @@ try:
     from jbah_pipeline import (
         DEFAULT_CONCEPT, DEFAULT_SIGNATURE, DEFAULT_TEMPLATE,
         ParamJBAH, isi_template, jalankan_proses, normalisasi_template,
+        TidakAdaYangDiproses, hitung_ayat_per_juz, hitung_ayat_per_juz_df,
+        jumlah_ayat_minimum, jumlah_ayat_penuh, pesan_tidak_ada, status_juz, teks_ringkasan_juz,
         parse_juz_input, periksa_sumber, sanitize_filename,
     )
 except ImportError as _err:
@@ -112,9 +114,8 @@ KOLOM_WAJIB_SUMBER_JUZ = {"aq_juz_id", "aq_surat_id", "surat_ayat_no"}
 SHEET_TABEL_P3 = "Raw_Data_Proses_3_All_Juz"   # sama dengan rawdata_ah_alljuz.py
 DEFAULT_FOLDER_OUTPUT = "dataoutput"
 
-# Jumlah ayat minimum per Juz agar seluruh blok Proses 1 terisi penuh:
-# total lebar sayap = 55 per sisi -> ganjil: 1 + 110 = 111, genap: 2 + 110 = 112.
-# (Hanya VALIDASI. Rumus perhitungan di backend1 tidak diubah.)
+# Juz dengan ayat < 99 (ganjil) / 100 (genap) dilewati (lihat jbah_pipeline.jumlah_ayat_minimum).
+# Antara 99/100 dan 111/112 diproses; blok E, e, G, g berisi 'NA' pada posisi yang tidak tersedia.
 CEK_MIN_AYAT = True
 
 
@@ -182,6 +183,9 @@ def jalankan_tabel_p3(file_sumber, metode, file_output):
         )
 
     periksa_sumber(app.raw_data)
+    hitung = hitung_ayat_per_juz_df(app.raw_data)
+    if CEK_MIN_AYAT and not any(status_juz(hitung.get(j, 0)) != "dilewati" for j in range(1, 31)):
+        raise TidakAdaYangDiproses(pesan_tidak_ada(range(1, 31), hitung))
     hasil, dilewati = [], []
     for juz in range(1, 31):
         print(f"\n[INFO] Memproses Juz {juz}...")
@@ -192,12 +196,15 @@ def jalankan_tabel_p3(file_sumber, metode, file_output):
 
         if CEK_MIN_AYAT:
             n = app.total_ayat
-            minimal = 111 if n % 2 == 1 else 112
+            minimal = jumlah_ayat_minimum(n)
             if n < minimal:
                 print(f"[WARN] Juz {juz} dilewati: {n} ayat < minimum {minimal} "
-                      f"untuk mengisi seluruh blok.")
+                      f"(syarat tabel Proses_3).")
                 dilewati.append(juz)
                 continue
+            if n < jumlah_ayat_penuh(n):
+                print(f"[INFO] Juz {juz}: {n} ayat < {jumlah_ayat_penuh(n)}; blok E/e/G/g "
+                      f"memuat 'NA' (tidak memengaruhi tabel P3).")
 
         app.set_metode(metode)
         app.proses_1_dan_2()
@@ -209,7 +216,7 @@ def jalankan_tabel_p3(file_sumber, metode, file_output):
         print(f"[OK] Juz {juz} selesai.")
 
     if not hasil:
-        raise RuntimeError("Tidak ada Juz yang berhasil diproses. File tidak dibuat.")
+        raise TidakAdaYangDiproses("Tidak ada Juz yang berhasil diproses. File tidak dibuat.")
 
     final_df = pd.concat(hasil, ignore_index=True)
     final_df = final_df[["ah_juz_id", "p3_id", "Label", "Ayat"]]
@@ -273,6 +280,8 @@ class PanelProgram(ttk.Frame):
     catatan_metode = ""
     default_sumber = ""          # nama file (tanpa ekstensi) yang dipilih awal
     default_template = "output_{metode}.xlsx"
+    tampilkan_info_juz = False   # True: tampilkan ringkasan jumlah ayat per Juz pada sumber terpilih
+    _cache_juz = {}              # (path, waktu_ubah) -> {juz: jumlah_ayat}
 
     def __init__(self, master):
         super().__init__(master, padding=10)
@@ -281,7 +290,10 @@ class PanelProgram(ttk.Frame):
         self.var_file = tk.StringVar(value=self.default_template)
         self.var_folder = tk.StringVar(value=DEFAULT_FOLDER_OUTPUT)
         self.var_preview = tk.StringVar()
+        self.var_info_juz = tk.StringVar()
         self.bangun()
+        self.var_sumber.trace_add("write", lambda *_: self.perbarui_info_juz())
+        self.perbarui_info_juz()
 
     # ---- pembangun form (bisa ditimpa oleh panel placeholder) ----
     def bangun(self):
@@ -312,6 +324,10 @@ class PanelProgram(ttk.Frame):
         self.cmb.grid(row=r, column=1, sticky="ew", padx=(0, 6))
         ttk.Button(self, text="Refresh", command=self.muat_sumber).grid(row=r, column=2)
         r += 1
+        if self.tampilkan_info_juz:
+            ttk.Label(self, textvariable=self.var_info_juz, wraplength=620, justify="left",
+                      foreground="#1F497D").grid(row=r, column=0, columnspan=3, sticky="w", pady=(0, 4))
+            r += 1
 
         # 3. Nama file output
         ttk.Label(self, text="Nama file output:").grid(row=r, column=0, sticky="w", pady=3)
@@ -340,6 +356,23 @@ class PanelProgram(ttk.Frame):
             v.trace_add("write", lambda *_: self.perbarui_preview())
         self.muat_sumber()
         self.perbarui_preview()
+
+    def perbarui_info_juz(self):
+        """Tampilkan Juz mana yang memenuhi syarat jumlah ayat pada sumber terpilih."""
+        if not self.tampilkan_info_juz:
+            return
+        nama = self.var_sumber.get()
+        if not nama:
+            self.var_info_juz.set("")
+            return
+        path = os.path.join(DATASOURCE_DIR, nama)
+        try:
+            kunci = (path, os.path.getmtime(path))
+            if kunci not in PanelProgram._cache_juz:
+                PanelProgram._cache_juz[kunci] = hitung_ayat_per_juz(path)
+            self.var_info_juz.set("Status Juz pada sumber ini  ->  " + teks_ringkasan_juz(PanelProgram._cache_juz[kunci]))
+        except Exception as e:  # noqa: BLE001 - hanya informasi tambahan
+            self.var_info_juz.set(f"(jumlah ayat per Juz tidak dapat dibaca: {e})")
 
     def muat_sumber(self):
         files = daftar_datasource()
@@ -391,6 +424,7 @@ class PanelGenerator(PanelProgram):
                  "menjalankan userinput.py, memakai lapisan proses yang sama.")
     punya_metode = False
     default_sumber = "rawahaq"
+    tampilkan_info_juz = True
 
     def bangun(self):
         self.var_juz = tk.StringVar(value="1")
@@ -430,6 +464,9 @@ class PanelGenerator(PanelProgram):
         self.cmb = ttk.Combobox(self, textvariable=self.var_sumber, state="readonly")
         self.cmb.grid(row=r, column=1, sticky="ew", padx=(0, 6))
         ttk.Button(self, text="Refresh", command=self.muat_sumber).grid(row=r, column=2)
+        r += 1
+        ttk.Label(self, textvariable=self.var_info_juz, wraplength=620, justify="left",
+                  foreground="#1F497D").grid(row=r, column=0, columnspan=3, sticky="w", pady=(0, 4))
         r += 1
         r = baris_entry(r, "Nomor Juz:", self.var_juz, "Contoh: 1  atau  1-5  atau  1,3,5  (1-30)")
         r = baris_entry(r, "Nama folder output:", self.var_folder)
@@ -504,7 +541,7 @@ class PanelGenerator(PanelProgram):
     def jalankan(self, p):
         files = jalankan_proses(p["param"])
         if not files:
-            raise RuntimeError("Tidak ada file yang dihasilkan (lihat Log).")
+            raise TidakAdaYangDiproses("Tidak ada file yang dihasilkan (lihat Log).")
         return f"{len(files)} file dibuat di:\n{p['param'].folder_output}"
 
 
@@ -514,6 +551,7 @@ class PanelTabelP3(PanelProgram):
                  "lalu menggabungkannya dalam satu file Excel.")
     default_sumber = "Struktur Quran18"
     default_template = "tabel_P3_{metode}.xlsx"
+    tampilkan_info_juz = True
 
     def jalankan(self, p):
         return jalankan_tabel_p3(p["sumber"], p["metode"], p["file_output"])
@@ -771,6 +809,9 @@ class JBAHInterface(tk.Tk):
             with contextlib.redirect_stdout(QueueWriter(self.q)):
                 hasil = panel.jalankan(params)
             self.q.put(("selesai", (True, hasil)))
+        except TidakAdaYangDiproses as e:       # bukan kerusakan: tampilkan sebagai peringatan
+            self.q.put(("log", f"[WARNING] {e}\n"))
+            self.q.put(("kosong", str(e)))
         except Exception as e:  # noqa: BLE001 - tampilkan apa pun errornya
             self.q.put(("log", f"[ERROR] {type(e).__name__}: {e}\n"))
             self.q.put(("log", traceback.format_exc() + "\n"))
@@ -782,6 +823,11 @@ class JBAHInterface(tk.Tk):
                 jenis, isi = self.q.get_nowait()
                 if jenis == "log":
                     self.tulis_log(isi)
+                elif jenis == "kosong":
+                    self.sedang_jalan = False
+                    self.var_status.set("Tidak ada yang diproses.")
+                    self.tampilkan_panel()
+                    messagebox.showwarning("Tidak ada Juz yang diproses", isi)
                 elif jenis == "selesai":
                     ok, info = isi
                     self.sedang_jalan = False
