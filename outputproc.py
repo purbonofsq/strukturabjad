@@ -24,7 +24,7 @@ import pandas as pd
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-JUDUL_FOOTER = "Berdasarkan Kajian Tafsir Format Struktur Quran Luqman AQ Sumabrata"
+JUDUL_FOOTER = "Berdasarkan Kajian Tafsir Format Struktur Quran Lukman AQ Soemabrata"
 
 
 def _teks_footer(signature_text):
